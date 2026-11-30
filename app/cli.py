@@ -18,7 +18,7 @@ from .index.documents import (
 )
 from .index.fts import search_chunks
 from .index.sections import read_section
-from .ingest.pipeline import ingest_path, set_engine
+from .ingest.pipeline import ingest_path_result, set_engine
 from .ingest.reindex import (
     backfill_all_images,
     backfill_document_images,
@@ -58,12 +58,33 @@ async def _ingest(args) -> int:
     engine = make_engine(settings.tocmemex_db_path)
     await init_db(engine)
     set_engine(engine)
+    json_output = bool(getattr(args, "json", False))
+    actor = getattr(args, "actor", None) or "human"
     try:
         force_ocr = getattr(args, "force_ocr", False)
         job_id = getattr(args, "job_id", None)
         if job_id:
-            return await _run_job(engine, settings, job_id)
-        doc_id = await ingest_path(
+            code = await _run_job(
+                engine,
+                settings,
+                job_id,
+                actor_override=getattr(args, "actor", None),
+                quiet=json_output,
+            )
+            if json_output:
+                # Re-read after the child-style run so a failure is reported
+                # with the same payload as a success.
+                from .ingest import jobs as jobs_mod
+
+                job = await jobs_mod.get_job(engine, job_id)
+                print(
+                    json.dumps(
+                        job or {"id": job_id, "status": "missing"},
+                        ensure_ascii=False,
+                    )
+                )
+            return code
+        doc_id, parsed = await ingest_path_result(
             Path(args.path),
             namespace=args.namespace,
             doc_type=args.type,
@@ -74,13 +95,42 @@ async def _ingest(args) -> int:
             force_ocr=force_ocr,
             title=getattr(args, "title", None),
         )
-        print(doc_id)
+        note = (getattr(args, "ingest_note", "") or "").strip()
+        if note and parsed:
+            # Same rule as the job child: a duplicate keeps the existing note.
+            from .index import activity as activity_mod
+
+            async with session_factory(engine)() as db:
+                await activity_mod.upsert_ingest_note(
+                    db, doc_id, note, author=actor
+                )
+                await db.commit()
+        if json_output:
+            print(
+                json.dumps(
+                    {
+                        "doc_id": doc_id,
+                        "parsed": parsed,
+                        "ingest_note": bool(note and parsed),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print(doc_id)
         return 0
     finally:
         await engine.dispose()
 
 
-async def _run_job(engine, settings, job_id: str) -> int:
+async def _run_job(
+    engine,
+    settings,
+    job_id: str,
+    *,
+    actor_override: str | None = None,
+    quiet: bool = False,
+) -> int:
     """Run one durable ingest job end to end, then drain the queue.
 
     Called by the child process the ingest job layer spawns. Doing the
@@ -105,7 +155,14 @@ async def _run_job(engine, settings, job_id: str) -> int:
             image_mode = job.image_mode
             collection_id = job.collection_id
             ingest_note = job.ingest_note or ""
-            actor = job.actor or "human"
+            # An explicit --actor on a manual re-run wins and is persisted, so
+            # the 入库备注 author (and get_ingest) agree with who actually ran
+            # it. The normal child passes the job's own actor, so this is a
+            # no-op there.
+            actor = actor_override or job.actor or "human"
+            if actor_override and actor_override != (job.actor or "human"):
+                job.actor = actor_override
+                await db.commit()
             session_id = job.session_id
             namespace = job.namespace or "shared"
             title = job.title
@@ -192,7 +249,8 @@ async def _run_job(engine, settings, job_id: str) -> int:
         return 1
 
     await jobs_mod.pump(engine)
-    print(doc_id)
+    if not quiet:
+        print(doc_id)
     return 0
 
 
@@ -951,9 +1009,12 @@ def main(argv: list[str] | None = None) -> int:
     # A caller-supplied title overrides the filename stem (PDF metadata is
     # often empty and a filename is a poor title for screenshots).
     ingest.add_argument("--title", default=None)
-    # Recorded as the 入库备注 author. Web and CLI default to "human"; the
-    # MCP surface passes the agent's self-reported name.
-    ingest.add_argument("--actor", default="human")
+    # 入库备注 (optional) and its author. Web and MCP store the same fields
+    # on their ingest job; the CLI writes them after a successful parse. The
+    # author defaults to "human"; with --job-id an omitted --actor keeps the
+    # actor already recorded on the job.
+    ingest.add_argument("--ingest-note", default="")
+    ingest.add_argument("--actor", default=None)
     # Set by the ingest job layer: run the whole job (parse + collection +
     # note + near-duplicate hint) and write its terminal state, then drain
     # the queue. Not meant to be typed by a human.
@@ -973,6 +1034,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="skip the direct text layer and always run OCR (implies --force)",
     )
+    # Print one JSON object instead of the bare doc id. With --job-id this is
+    # the job payload (same shape as get_ingest); otherwise
+    # {"doc_id", "parsed", "ingest_note"}.
+    ingest.add_argument("--json", action="store_true")
 
     sub.add_parser("stats", help="show document/toc/chunk counts")
 

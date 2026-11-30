@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
+
+from sqlalchemy import select
 
 from app.cli import main
 from app.config import Settings
 from app.db import init_db, make_engine, session_factory
-from app.models import Chunk, Document, Namespace, TocNode
+from app.models import AgentNote, Chunk, Document, Namespace, TocNode
 
 
 async def _seed(settings: Settings) -> None:
@@ -114,3 +117,55 @@ def test_cli_init_creates_default_namespaces(tmp_path, monkeypatch):
             return (await db.execute(select(Namespace.id))).scalars().all()
 
     assert "shared" in asyncio.run(load())
+
+
+def test_cli_ingest_json_prints_result_and_records_note_author(
+    tmp_path, monkeypatch, capsys
+):
+    settings = Settings(
+        tocmemex_db_path=tmp_path / "tocmemex.db",
+        tocmemex_data_dir=tmp_path / "data",
+    )
+    settings.tocmemex_data_dir.mkdir()
+    monkeypatch.setattr("app.cli.get_settings", lambda: settings)
+    assert main(["init"]) == 0
+    capsys.readouterr()
+
+    source = settings.tocmemex_data_dir / "note.md"
+    source.write_text(
+        "# 招聘 JD\n\n总览：岗位职责与任职要求。\n\n## 任职要求\n\n熟悉 Python。\n",
+        encoding="utf-8",
+    )
+    assert (
+        main(
+            [
+                "ingest",
+                str(source),
+                "--json",
+                "--actor",
+                "claude-code",
+                "--ingest-note",
+                "客户邮件附件",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["parsed"] is True
+    assert payload["ingest_note"] is True
+    assert payload["doc_id"]
+
+    async def _note_author() -> str | None:
+        engine = make_engine(settings.tocmemex_db_path)
+        try:
+            async with session_factory(engine)() as db:
+                row = (
+                    await db.execute(
+                        select(AgentNote).where(AgentNote.kind == "ingest")
+                    )
+                ).scalars().first()
+                return row.author if row is not None else None
+        finally:
+            await engine.dispose()
+
+    assert asyncio.run(_note_author()) == "claude-code"
