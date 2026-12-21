@@ -42,3 +42,6 @@ docs/
 .tmp-home/
 .tmp-home*/
 build.log
+
+# Inno Setup output (published as a GitHub Release asset, not committed)
+packaging/output/
