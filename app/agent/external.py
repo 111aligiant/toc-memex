@@ -15,8 +15,7 @@ still gets one task. ``run_start`` starts a new task (or binds an existing
 ``task_id``) and ``run_end`` closes it. The ``agent_runs`` row remains as
 that task's call trace but is no longer listed by the console history.
 
-Observation must never break retrieval: every helper here can fail without
-the caller noticing, and the wrapper in ``mcp_server`` swallows such errors.
+Trace failures are exposed as degraded metadata; retrieval remains available.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -35,7 +35,7 @@ from ..index.activity import Activity, Task
 from ..models import AgentNote, new_uuid, utcnow_iso
 from .call_guard import reset_session
 from .models import AgentRun, AgentStep
-from .surface import normalize_tool_result
+from .evidence import sanitize, store_payload
 
 MAX_JSON_CHARS = 40_000
 MAX_QUESTION_CHARS = 2_000
@@ -372,45 +372,12 @@ async def session_task_id(
     return task.id
 
 
-async def ensure_run(
-    settings,
-    *,
-    session_id: str | None,
-    client: str | None,
-    tool: str,
-    args: dict,
-) -> str | None:
-    """Open this connection's run before the tool body runs.
-
-    The tool needs the run's task id while it writes its activity row; doing
-    this after the call (as ``record_call`` does) would file the first read
-    outside the task. Best-effort, like every other helper here.
-    """
-    if not session_id:
-        return None
-    async with _STEP_LOCK:
-        async with _db(settings) as db:
-            await maybe_prune_stale_runs(db)
-            run = await active_run(db, session_id)
-            if run is None:
-                run = await _open_auto_run(
-                    db,
-                    session_id=session_id,
-                    client=client,
-                    tool=tool,
-                    args=args,
-                )
-            else:
-                run.last_seen_at = utcnow_iso()
-            return run.task_id
-
-
 def _question_for(tool: str, args: dict) -> str:
     def text(key: str) -> str:
         value = args.get(key)
         return str(value).strip() if value else ""
 
-    if tool in ("search", "ask"):
+    if tool in ("search", "ask", "run_start"):
         return text("query") or text("question")
     if tool == "read_section":
         doc_id, node_id = text("doc_id"), text("node_id")
@@ -447,8 +414,8 @@ async def _open_auto_run(
 ) -> AgentRun:
     question = _question_for(tool, args) or f"MCP 会话 · {client or 'anonymous'}"
     explicit_task = str(args.get("task_id") or "").strip() or None
-    task = await _session_task(
-        db, client=client, question=question, task_id=explicit_task
+    task = None if tool in ("run_start", "run_end") else await _session_task(
+        db, client=client, question=question, task_id=explicit_task,
     )
     now = utcnow_iso()
     run = AgentRun(
@@ -457,7 +424,7 @@ async def _open_auto_run(
         source="mcp",
         session_id=session_id,
         client=client,
-        task_id=task.id,
+        task_id=task.id if task else None,
         allow_notes=True,
         max_calls=AUTO_MAX_CALLS,
         started_at=now,
@@ -494,6 +461,7 @@ async def start_run(
     max_calls: int = AUTO_MAX_CALLS,
     prior_run_id: str | None = None,
     task_id: str | None = None,
+    opening_call_id: str | None = None,
 ) -> AgentRun:
     """Open a named run for this MCP session.
 
@@ -505,9 +473,25 @@ async def start_run(
     """
     reset_session(session_id)
     await maybe_prune_stale_runs(db)
+    full_question = (question or "").strip()[:MAX_QUESTION_CHARS] or "MCP 会话"
+    existing = await active_run(db, session_id)
+    if existing is not None and opening_call_id:
+        steps = (await db.execute(select(AgentStep).where(
+            AgentStep.run_id == existing.id
+        ).order_by(AgentStep.seq))).scalars().all()
+        if len(steps) == 2 and steps[-1].call_id == opening_call_id:
+            existing.question = full_question
+            existing.allow_notes = bool(allow_notes)
+            existing.max_calls = max(1, min(int(max_calls or AUTO_MAX_CALLS), 20))
+            existing.prior_run_id = prior_run_id or None
+            task = await _session_task(
+                db, client=client, question=full_question,
+                task_id=task_id or None, force_new=True,
+            )
+            existing.task_id = task.id
+            return existing
     await _close_active(db, session_id, "客户端开始了新的 run")
     now = utcnow_iso()
-    full_question = (question or "").strip()[:MAX_QUESTION_CHARS] or "MCP 会话"
     task = await _session_task(
         db,
         client=client,
@@ -542,6 +526,7 @@ async def finish_run(
     answer: str | None = None,
     error: str | None = None,
     run_id: str | None = None,
+    exclude_run_id: str | None = None,
 ) -> AgentRun | None:
     """Close a run by id, or the one this connection still owns.
 
@@ -563,7 +548,7 @@ async def finish_run(
                 return candidate
     if run is None:
         run = await active_run(db, session_id)
-    if run is None:
+    if run is None or run.id == exclude_run_id:
         return None
     if run.session_id == session_id:
         reset_session(session_id)
@@ -603,76 +588,126 @@ async def finish_run(
     return run
 
 
-async def record_call(
-    settings,
-    *,
-    session_id: str | None,
-    client: str | None,
-    tool: str,
-    args: dict,
-    result: Any = None,
-    elapsed_ms: int | None = None,
-    error: str | None = None,
-) -> str | None:
-    """Append one observed MCP call to its session's run.
+@dataclass
+class CallTrace:
+    call_id: str
+    tool: str
+    session_id: str
+    run_id: str | None = None
+    created_run: bool = False
+    trace_status: str = "degraded"
+    normalized_args: dict = field(default_factory=dict)
+    replayed_from_call_id: str | None = None
 
-    Returns the run id, or ``None`` when the caller has no session (an
-    in-process tool call) and there is nothing to attribute the call to.
-    """
-    if not session_id:
-        return None
+    def metadata(self) -> dict:
+        return {
+            "call_id": self.call_id,
+            "run_id": self.run_id,
+            "trace_status": self.trace_status,
+            "trace_scope": "application_tool_result",
+            "replayed_from_call_id": self.replayed_from_call_id,
+            "client_received": "unknown",
+        }
+
+
+async def begin_call(settings, trace: CallTrace, *, client: str | None, args: dict) -> None:
+    evidence = await asyncio.to_thread(
+        store_payload, settings.tocmemex_data_dir, {"arguments": args}
+    )
+    safe_args = sanitize(args)
     async with _STEP_LOCK:
         async with _db(settings) as db:
             await maybe_prune_stale_runs(db)
-            run = await active_run(db, session_id)
+            run = await active_run(db, trace.session_id)
+            created_run = run is None
             if run is None:
                 run = await _open_auto_run(
-                    db,
-                    session_id=session_id,
-                    client=client,
-                    tool=tool,
-                    args=args,
+                    db, session_id=trace.session_id, client=sanitize(client),
+                    tool=trace.tool,
+                    args={key: value for key, value in safe_args.items() if key != "task_id"},
                 )
             run.last_seen_at = utcnow_iso()
-            await _append_step(db, run.id, "tool_call", name=tool, args=args)
-            if error is None:
-                # read_resource returns a list of blocks; the console and the
-                # task bar both read the payload dict, not the transport list.
-                result = normalize_tool_result(tool, result)
-            if error is not None:
-                await _append_step(
-                    db,
-                    run.id,
-                    "tool_result",
-                    name=tool,
-                    result={"error": error},
-                    elapsed_ms=elapsed_ms,
-                )
-            else:
-                kind = (
-                    "note"
-                    if tool == "add_note"
-                    and isinstance(result, dict)
-                    and "id" in result
-                    else "tool_result"
-                )
-                if kind == "note":
-                    # Older MCP clients may return the note without its text;
-                    # the call args are the authoritative copy for display.
-                    result = dict(result)
-                    result.setdefault("body", args.get("body"))
-                    result.setdefault("kind", args.get("kind") or "note")
-                    result.setdefault("doc_id", args.get("doc_id") or None)
-                    result.setdefault("node_id", args.get("node_id") or None)
-                await _append_step(
-                    db,
-                    run.id,
-                    kind,
-                    name=tool,
-                    result=result,
-                    elapsed_ms=elapsed_ms,
-                )
-            return run.id
+            step = await _append_step(
+                db, run.id, "tool_call", name=trace.tool, args=safe_args
+            )
+            step.call_id = trace.call_id
+            step.phase = "start"
+            step.status = "started"
+            step.trace_status = "complete" if evidence["status"] == "complete" else "degraded"
+            step.evidence_ref = evidence["ref"]
+            step.evidence_sha256 = evidence["sha256"]
+            step.trace_json = _json_text({
+                "contract_version": 1,
+                "association": "session",
+                "task_association": "heuristic" if run.task_id else "unknown",
+                "client_authenticated": False,
+                "evidence": evidence,
+            })
+            run_id, trace_status = run.id, step.trace_status
+    trace.run_id = run_id
+    trace.created_run = created_run
+    trace.trace_status = trace_status
+
+
+async def end_call(
+    settings, trace: CallTrace, *, response: dict, preview: Any,
+    elapsed_ms: int, status: str, error_type: str | None = None,
+) -> str:
+    if trace.run_id is None:
+        return "degraded"
+    normalized_evidence = await asyncio.to_thread(
+        store_payload, settings.tocmemex_data_dir, trace.normalized_args
+    )
+    evidence = await asyncio.to_thread(store_payload, settings.tocmemex_data_dir, response)
+    trace_status = (
+        "complete" if evidence["status"] == normalized_evidence["status"] == trace.trace_status == "complete"
+        else "degraded"
+    )
+    # The evidence must describe the status sent to the caller, not an optimistic draft.
+    if trace_status != trace.trace_status:
+        trace.trace_status = trace_status
+        if "error" in response and isinstance(response["error"], dict):
+            response["error"].setdefault("data", {})["tocmemex"] = trace.metadata()
+        else:
+            response.setdefault("_meta", {})["tocmemex"] = trace.metadata()
+        evidence = await asyncio.to_thread(store_payload, settings.tocmemex_data_dir, response)
+    async with _STEP_LOCK:
+        async with _db(settings) as db:
+            existing = (await db.execute(select(AgentStep).where(
+                AgentStep.call_id == trace.call_id, AgentStep.phase == "end"
+            ))).scalars().first()
+            if existing is not None:
+                return existing.trace_status or "degraded"
+            run = await db.get(AgentRun, trace.run_id)
+            if run is None:
+                return "degraded"
+            run.last_seen_at = utcnow_iso()
+            if trace.created_run and (
+                trace.tool == "run_end" or (trace.tool == "run_start" and run.task_id is None)
+            ):
+                run.status = "done" if status == "success" else "failed"
+                run.finished_at = run.last_seen_at
+            kind = "note" if trace.tool == "add_note" and status == "success" else "tool_result"
+            step = await _append_step(
+                db, run.id, kind, name=trace.tool, result=sanitize(preview),
+                elapsed_ms=elapsed_ms,
+            )
+            step.call_id = trace.call_id
+            step.phase = "end"
+            step.status = status
+            step.trace_status = trace_status
+            step.evidence_ref = evidence["ref"]
+            step.evidence_sha256 = evidence["sha256"]
+            step.trace_json = _json_text({
+                "contract_version": 1,
+                "normalized_arguments": json.loads(_json_text(trace.normalized_args, limit=2000)),
+                "normalized_arguments_evidence": normalized_evidence,
+                "replayed_from_call_id": trace.replayed_from_call_id,
+                "error_type": error_type,
+                "evidence": evidence,
+                "client_received": "unknown",
+            })
+    return trace_status
 
 
 async def backfill_external_tasks(engine) -> int:
@@ -690,7 +725,13 @@ async def backfill_external_tasks(engine) -> int:
             (
                 await db.execute(
                     select(AgentRun)
-                    .where(AgentRun.source == "mcp", AgentRun.task_id.is_(None))
+                    .where(
+                        AgentRun.source == "mcp", AgentRun.task_id.is_(None),
+                        ~select(AgentStep.id).where(
+                            AgentStep.run_id == AgentRun.id,
+                            AgentStep.call_id.is_not(None),
+                        ).exists(),
+                    )
                     .order_by(AgentRun.created_at, AgentRun.id)
                 )
             )
