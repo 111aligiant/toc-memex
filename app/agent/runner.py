@@ -901,6 +901,13 @@ def step_out(step: AgentStep) -> dict:
         "result": _load(step.result_json, None),
         "content": step.content,
         "tokens": _load(step.tokens_json, None),
+        "callId": step.call_id,
+        "phase": step.phase,
+        "status": step.status,
+        "traceStatus": step.trace_status,
+        "evidenceRef": step.evidence_ref,
+        "evidenceSha256": step.evidence_sha256,
+        "trace": _load(step.trace_json, None),
         "elapsedMs": step.elapsed_ms,
         "createdAt": step.created_at,
     }

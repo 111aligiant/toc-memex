@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import contextvars
 import functools
+import inspect
 import logging
 import time
 import uuid
@@ -24,6 +25,9 @@ from typing import Any, Awaitable, Callable
 
 from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.shared.exceptions import MCPError
+from mcp.types import CallToolResult, TextContent
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -118,7 +122,110 @@ async def _ingest_lifespan(server: "MCPServer"):
         await dispose_cached_engines()
 
 
-server = MCPServer(
+_CURRENT_CALL: contextvars.ContextVar[_external.CallTrace | None] = contextvars.ContextVar(
+    "tocmemex_call", default=None
+)
+
+
+class TracedMCPServer(MCPServer):
+    async def call_tool(self, name, arguments, context=None):
+        session_id = _session_id(context)
+        if _bridge() is not None or not session_id:
+            return await super().call_tool(name, arguments, context)
+        from .agent.evidence import sanitize
+        from .agent.surface import parse_call_tool_result
+
+        settings = get_settings()
+        known = name in {item.name for item in await self.list_tools()}
+        trace = _external.CallTrace(
+            call_id=str(uuid.uuid4()), tool=name if known else "unknown_tool",
+            session_id=session_id,
+        )
+        started = time.monotonic()
+        try:
+            await _external.begin_call(
+                settings, trace, client=_client_name(context),
+                args=arguments if known else {"unknown_tool": True},
+            )
+        except Exception:
+            logger.warning("MCP trace start failed: call_id=%s", trace.call_id)
+        token = _CURRENT_CALL.set(trace)
+        error = None
+        status = "success"
+        try:
+            try:
+                if known and not _is_read_tool(name) and trace.trace_status != "complete":
+                    raise ToolError("调用审计不可用，未执行写入；请稍后重试。")
+                response = await super().call_tool(name, arguments, context)
+                if getattr(response, "is_error", False):
+                    status = "failed"
+            except asyncio.CancelledError:
+                try:
+                    await asyncio.shield(_external.end_call(
+                        settings, trace, response={"cancelled": True},
+                        preview={"cancelled": True},
+                        elapsed_ms=int((time.monotonic() - started) * 1000),
+                        status="cancelled", error_type="CancelledError",
+                    ))
+                except Exception:
+                    logger.warning("MCP cancellation trace failed: call_id=%s", trace.call_id)
+                raise
+            except Exception as exc:
+                error = exc
+                status = "failed"
+                if not known:
+                    message = "Unknown tool"
+                elif isinstance(exc.__cause__, ValidationError):
+                    fields = sorted({str(part) for item in exc.__cause__.errors() for part in item["loc"]})
+                    message = "Invalid arguments: " + ", ".join(fields)
+                else:
+                    message = sanitize(str(exc))
+                response = CallToolResult(
+                    content=[TextContent(type="text", text=message)], is_error=True,
+                )
+            response.meta = {**(response.meta or {}), "tocmemex": trace.metadata()}
+            if isinstance(error, MCPError):
+                error.error.message = sanitize(error.message)
+                error.error.data = {
+                    "details": sanitize(error.data), "tocmemex": trace.metadata(),
+                }
+                payload = {"error": error.error.model_dump(mode="json", by_alias=True, exclude_none=True)}
+            else:
+                payload = response.model_dump(mode="json", by_alias=True, exclude_none=True)
+            preview = parse_call_tool_result(response).payload
+            if isinstance(preview, dict) and preview.get("error") and set(preview) <= {
+                "error", "hint", "message", "details", "code"
+            }:
+                status = "failed"
+            terminal = asyncio.create_task(_external.end_call(
+                settings, trace, response=payload, preview=preview,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+                status=status, error_type=type(error).__name__ if error else None,
+            ))
+            try:
+                trace.trace_status = await asyncio.shield(terminal)
+            except asyncio.CancelledError:
+                try:
+                    await terminal
+                except Exception:
+                    logger.warning("MCP trace end failed after cancellation: call_id=%s", trace.call_id)
+                raise
+            except Exception:
+                trace.trace_status = "degraded"
+                logger.warning("MCP trace end failed: call_id=%s", trace.call_id)
+            response.meta["tocmemex"] = trace.metadata()
+            if isinstance(error, MCPError):
+                error.error.data["tocmemex"] = trace.metadata()
+            if trace.trace_status != "complete":
+                logger.warning("MCP trace degraded: call_id=%s", trace.call_id)
+            if error is not None and (context is None or isinstance(error, MCPError)):
+                raise error
+            return response
+        finally:
+            _CURRENT_CALL.reset(token)
+
+
+server = TracedMCPServer(
     "toc-memex",
     title="Toc Memex",
     description=SERVER_DESCRIPTION,
@@ -145,9 +252,24 @@ def tool(*, name: str | None = None, profile: str = PROFILE_DEFAULT):
 
     def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
         tool_name = name or fn.__name__
-        _REGISTRY.append((tool_name, fn, profile))
-        server.tool(tool_name)(fn)
-        return fn
+        signature = inspect.signature(fn)
+
+        @functools.wraps(fn)
+        async def invoke(*args, **kwargs):
+            trace = _CURRENT_CALL.get()
+            if trace is not None:
+                from .agent.evidence import sanitize
+                bound = signature.bind(*args, **kwargs)
+                bound.apply_defaults()
+                trace.normalized_args = sanitize({
+                    key: value for key, value in bound.arguments.items() if key != "ctx"
+                })
+            return await fn(*args, **kwargs)
+
+        registered = cached_write(invoke) if tool_name in _CACHED_WRITES else invoke
+        _REGISTRY.append((tool_name, registered, profile))
+        server.tool(tool_name)(registered)
+        return registered
 
     return deco
 
@@ -157,7 +279,7 @@ def build_server(profile: str) -> MCPServer:
     profile = (profile or PROFILE_DEFAULT).strip().lower()
     if profile not in _PROFILES:
         profile = PROFILE_DEFAULT
-    srv = MCPServer(
+    srv = TracedMCPServer(
         "toc-memex",
         title="Toc Memex",
         description=SERVER_DESCRIPTION,
@@ -286,93 +408,38 @@ def _client_name(ctx: Context | None) -> str | None:
     return params.client_info.name or None
 
 
-def observed(fn):
-    """Record one MCP tool call in the connection's console run.
+_CACHED_WRITES = frozenset({"ingest_path", "ingest_paths", "add_note", "mark_used"})
+_READ_TOOLS = frozenset({
+    "memex_overview", "overview", "list_collections", "list_documents", "get_document",
+    "get_toc", "get_ingest", "read_section", "list_resources", "read_resource", "search",
+    "ask", "lesson_search", "score_list", "list_notes", "task_timeline", "get_note_history",
+    "task_list", "activity_list", "get_pages_overview", "get_page_blocks", "get_page_text",
+    "get_chunks", "find_similar", "get_quality", "list_quality_signals", "get_search_signals",
+    "get_usage", "get_toc_nodes", "get_proposal",
+})
 
-    The run is opened on the first observed call (or by ``run_start``) and
-    every call appends ``tool_call`` + ``tool_result`` steps, the same shape
-    the built-in loop writes. Recording is best-effort: a broken console
-    write must never fail the retrieval the agent actually asked for.
-    """
 
+def _is_read_tool(name: str) -> bool:
+    return name in _READ_TOOLS
+
+
+def cached_write(fn):
     @functools.wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
-        if _bridge() is not None:
-            # In-process console call: the runner records the steps itself.
+        trace = _CURRENT_CALL.get()
+        if _bridge() is not None or trace is None:
             return await fn(*args, **kwargs)
-        ctx = kwargs.get("ctx")
-        session_id = _session_id(ctx)
-        if not session_id:
-            # In-process tool calls (tests, nested use) have no connection
-            # identity, so there is nothing to attribute the call to.
-            return await fn(*args, **kwargs)
-        client = _client_name(ctx)
         call_args = {key: value for key, value in kwargs.items() if key != "ctx"}
-        settings = get_settings()
-        # Open the run *before* the tool body: the body stamps task_id on its
-        # activity rows, and the run owns the task the call belongs to.
-        try:
-            await _external.ensure_run(
-                settings,
-                session_id=session_id,
-                client=client,
-                tool=fn.__name__,
-                args=call_args,
-            )
-        except Exception:
-            pass
-        guard = guard_for(
-            str(settings.tocmemex_db_path), session_id, max_entries=64
-        )
+        guard = guard_for(str(get_settings().tocmemex_db_path), trace.session_id)
         replay = guard.replay(fn.__name__, call_args)
         if replay is not None:
-            # Same policy as the built-in loop: the call still appears in the
-            # console timeline, but the tool does not run a second time.
+            from .agent.evidence import sanitize
+            trace.normalized_args = sanitize(call_args)
+            trace.replayed_from_call_id = guard.source_call_id(fn.__name__, call_args)
             replay["note"] = REPLAY_NOTE
-            try:
-                await _external.record_call(
-                    settings,
-                    session_id=session_id,
-                    client=client,
-                    tool=fn.__name__,
-                    args=call_args,
-                    result=replay,
-                    elapsed_ms=0,
-                )
-            except Exception:
-                pass
             return replay
-
-        started = time.monotonic()
-        try:
-            result = await fn(*args, **kwargs)
-        except Exception as exc:
-            try:
-                await _external.record_call(
-                    settings,
-                    session_id=session_id,
-                    client=client,
-                    tool=fn.__name__,
-                    args=call_args,
-                    elapsed_ms=int((time.monotonic() - started) * 1000),
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-            except Exception:
-                pass
-            raise
-        guard.remember(fn.__name__, call_args, result)
-        try:
-            await _external.record_call(
-                settings,
-                session_id=session_id,
-                client=client,
-                tool=fn.__name__,
-                args=call_args,
-                result=result,
-                elapsed_ms=int((time.monotonic() - started) * 1000),
-            )
-        except Exception:
-            pass
+        result = await fn(*args, **kwargs)
+        guard.remember(fn.__name__, call_args, result, call_id=trace.call_id)
         return result
 
     return wrapper
@@ -481,7 +548,6 @@ def _tool_error(exc: Exception) -> ToolError:
 
 
 @tool()
-@observed
 async def memex_overview(ctx: Context | None = None) -> dict:
     """Show document counts, type distribution, recent documents, and the
     collection (topic area) distribution."""
@@ -489,7 +555,6 @@ async def memex_overview(ctx: Context | None = None) -> dict:
 
 
 @tool(profile=PROFILE_FULL)
-@observed
 async def overview(
     query: str = "",
     doc_ids: list[str] | None = None,
@@ -503,7 +568,6 @@ async def overview(
 
 
 @tool(profile=PROFILE_FULL)
-@observed
 async def list_collections(ctx: Context | None = None) -> dict:
     """List the library's topic collections, with the description agents
     use to decide where a request belongs, and the unfiled document count.
@@ -527,7 +591,6 @@ async def list_collections(ctx: Context | None = None) -> dict:
 
 
 @tool()
-@observed
 async def list_documents(
     query: str = "",
     doc_type: str = "",
@@ -545,7 +608,6 @@ async def list_documents(
 
 
 @tool()
-@observed
 async def get_document(doc_id: str, ctx: Context | None = None) -> dict:
     """Get document metadata, counts, and top-level TOC roots.
 
@@ -559,7 +621,6 @@ async def get_document(doc_id: str, ctx: Context | None = None) -> dict:
 
 
 @tool()
-@observed
 async def get_toc(doc_id: str, depth: int = 2, ctx: Context | None = None) -> dict:
     """Get the TOC tree. depth=2 returns roots and their children.
 
@@ -649,7 +710,6 @@ async def _create_ingest_job(
 
 
 @tool()
-@observed
 async def ingest_path(
     path: str,
     collection_id: str = "",
@@ -697,7 +757,6 @@ async def ingest_path(
 
 
 @tool()
-@observed
 async def ingest_paths(
     paths: list[str],
     collection_id: str = "",
@@ -746,9 +805,6 @@ async def ingest_paths(
     return {"jobs": jobs_out, "errors": errors}
 
 
-# Deliberately NOT decorated with ``@observed``: the wrapper's CallGuard
-# caches successful dict results, so a repeated poll of the same job_id would
-# return the stale ``queued`` payload and the poll would never advance.
 @tool()
 async def get_ingest(job_id: str, ctx: Context | None = None) -> dict:
     """Poll an ingest job by id. Returns ``{"job": {...}}``.
@@ -794,7 +850,6 @@ async def _wait_for_job(engine: Any, job_id: str, wait_seconds: float) -> dict:
 
 
 @tool()
-@observed
 async def read_section(
     doc_id: str,
     node_id: str,
@@ -882,7 +937,6 @@ async def read_section(
 
 
 @tool(profile=PROFILE_FULL)
-@observed
 async def list_resources(
     doc_id: str,
     page_start: int | None = None,
@@ -920,7 +974,6 @@ async def list_resources(
 
 
 @tool(profile=PROFILE_FULL)
-@observed
 async def read_resource(
     doc_id: str,
     resource_id: str,
@@ -997,7 +1050,6 @@ async def read_resource(
 
 
 @tool()
-@observed
 async def search(
     query: str,
     top_k: int = 8,
@@ -1115,7 +1167,6 @@ async def search(
 
 
 @tool(profile=PROFILE_FULL)
-@observed
 async def ask(
     question: str,
     top_k: int = 3,
@@ -1178,7 +1229,6 @@ async def ask(
 
 
 @tool()
-@observed
 async def mark_used(
     chunk_id: int,
     actor_agent: str = "",
@@ -1213,7 +1263,7 @@ async def mark_used(
 
 # ── console runs for external agents ──────────────────────────────────
 # The console watches a connection through these two tools plus the
-# automatic observation in `observed`. run_start names the work; run_end
+# automatic tracing at the MCP boundary. run_start names the work; run_end
 # closes it with a real answer. Neither is required: the first retrieval
 # call on a connection opens a run on its own, so an agent that has not
 # adopted them still shows up.
@@ -1254,6 +1304,7 @@ async def run_start(
             max_calls=max_calls,
             prior_run_id=prior_run_id or None,
             task_id=task_id or None,
+            opening_call_id=_CURRENT_CALL.get().call_id if _CURRENT_CALL.get() else None,
         )
         await db.commit()
         return {
@@ -1288,6 +1339,7 @@ async def run_end(
     """
     if status not in ("done", "failed"):
         raise _tool_error(ValueError("status must be 'done' or 'failed'"))
+    trace = _CURRENT_CALL.get()
     async with _session() as db:
         run = await _external.finish_run(
             db,
@@ -1296,6 +1348,7 @@ async def run_end(
             answer=answer or None,
             error=error or None,
             run_id=run_id.strip() or None,
+            exclude_run_id=trace.run_id if trace and trace.created_run else None,
         )
         await db.commit()
         if run is None:
@@ -1383,7 +1436,6 @@ async def score_list(task_id: str = "", dimension: str = "", limit: int = 50) ->
 
 
 @tool()
-@observed
 async def add_note(
     body: str,
     kind: str = "note",
@@ -1582,7 +1634,6 @@ async def delete_note(
 
 
 @tool()
-@observed
 async def note_update(
     note_id: int,
     body: str,
@@ -1616,7 +1667,6 @@ async def note_update(
 
 
 @tool(profile=PROFILE_FULL)
-@observed
 async def note_retract(
     note_id: int,
     reason: str = "",
@@ -1879,7 +1929,6 @@ async def get_chunks(doc_id: str, node_id: str = "", limit: int = 100, offset: i
 
 
 @tool(profile=PROFILE_FULL)
-@observed
 async def find_similar(doc_id: str, ctx: Context | None = None) -> dict:
     """Find near-duplicates of a document already in the library.
 

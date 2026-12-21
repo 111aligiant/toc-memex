@@ -702,8 +702,10 @@ async def test_run_start_and_run_end_close_external_run(tmp_path, monkeypatch):
             "start",
             "tool_call",
             "tool_result",
+            "tool_call",
             "answer",
             "done",
+            "tool_result",
         ]
         assert named.answer == "要求正弦振动。"
     await engine.dispose()
@@ -735,8 +737,7 @@ async def test_mcp_read_is_tagged_with_connection_session(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_external_duplicate_call_replays_with_note(tmp_path, monkeypatch):
-    """An external agent repeating itself gets the first result, not a rerun."""
+async def test_external_repeated_read_gets_current_data(tmp_path, monkeypatch):
     db_path = await seed(tmp_path)
     _patch_mcp_session(monkeypatch, db_path)
     from app import mcp_server
@@ -754,9 +755,10 @@ async def test_external_duplicate_call_replays_with_note(tmp_path, monkeypatch):
     second = await mcp_server.server.call_tool("search", {"query": "振动"})
     assert first.is_error is False
     assert second.is_error is False
-    assert calls["n"] == 1
+    assert calls["n"] == 2
     payload = json.loads(second.content[0].text)
-    assert "note" in payload
+    assert "note" not in payload
+    assert first.meta["tocmemex"]["call_id"] != second.meta["tocmemex"]["call_id"]
 
     engine = make_engine(db_path)
     async with session_factory(engine)() as db:
@@ -769,7 +771,6 @@ async def test_external_duplicate_call_replays_with_note(tmp_path, monkeypatch):
             .scalars()
             .all()
         )
-        # The replay still shows up as a call in the console timeline.
         assert [step.type for step in steps] == [
             "start",
             "tool_call",
@@ -880,7 +881,9 @@ def test_external_run_is_visible_through_web_api(tmp_path, monkeypatch):
         detail = client.get(f"/api/runs/{named['id']}").json()["run"]
         assert detail["status"] == "done"
         assert detail["answer"] == "外部答案"
-        assert [step["type"] for step in detail["steps"]] == ["start", "answer", "done"]
+        assert [step["type"] for step in detail["steps"]] == [
+            "start", "tool_call", "answer", "done", "tool_result"
+        ]
 
 
 @pytest.mark.asyncio

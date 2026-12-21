@@ -80,6 +80,13 @@ class AgentStep(Base):
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     content: Mapped[str | None] = mapped_column(Text, nullable=True)
     tokens_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    call_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    phase: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    trace_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    evidence_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trace_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     elapsed_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[str] = mapped_column(
         String(40), nullable=False, default=utcnow_iso
@@ -87,4 +94,5 @@ class AgentStep(Base):
 
     __table_args__ = (
         UniqueConstraint("run_id", "seq", name="uq_agent_step_run_seq"),
+        UniqueConstraint("call_id", "phase", name="uq_agent_step_call_phase"),
     )

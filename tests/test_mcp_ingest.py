@@ -97,14 +97,16 @@ async def test_ingest_path_queues_and_completes(env):
 
 @pytest.mark.asyncio
 async def test_ingest_path_records_agent_run(env):
-    """@observed must file the call on the agent run so the audit trail exists."""
     from sqlalchemy import select
 
     from app import mcp_server
     from app.agent.models import AgentStep
 
     path = _write_md(env["data_dir"])
-    await mcp_server.ingest_path(path=str(path), ctx=_ctx("claude-code", "sess-run"))
+    response = await mcp_server.build_server("default").call_tool(
+        "ingest_path", {"path": str(path)}, _ctx("claude-code", "sess-run")
+    )
+    assert not response.is_error
     async with session_factory(env["engine"])() as db:
         steps = (
             await db.execute(

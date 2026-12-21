@@ -1,5 +1,10 @@
+import base64
+import hashlib
+import json
 import sqlite3
 import zipfile
+
+import pytest
 from datetime import datetime
 from pathlib import Path
 
@@ -112,3 +117,70 @@ def test_backup_publishes_atomically(tmp_path, monkeypatch):
         raise AssertionError("backup should have failed")
     assert not list((data / "backups").glob("tocmemex-*.zip"))
     assert not list((data / "backups").glob("*.tmp"))
+
+
+def test_backup_restores_db_reference_json_and_historical_blob(tmp_path, monkeypatch):
+    from app.agent.evidence import store_payload
+
+    data = tmp_path / "data"
+    data.mkdir()
+    _make_db(data)
+    binary = b"original image at response time\x00\xff"
+    response = {"content": [
+        {"type": "text", "text": "Long historical response " * 3000},
+        {"type": "image", "mimeType": "image/png", "data": base64.b64encode(binary).decode()},
+    ]}
+    evidence = store_payload(data, response)
+    assert evidence["status"] == "complete"
+    with sqlite3.connect(data / "tocmemex.db") as con:
+        con.execute("create table response_refs (ref text, sha256 text)")
+        con.execute("insert into response_refs values (?, ?)", (evidence["ref"], evidence["sha256"]))
+    # Mutable live content changes; historical evidence remains independently
+    # recoverable. Abandoned staging files must not become archive evidence.
+    store_payload(data, {"content": [{"type": "text", "text": "new response"}]})
+    (data / "evidence" / ".tmp-abandoned").write_bytes(b"partial")
+    enumerate_files = backup_mod._evidence_files
+
+    def after_snapshot(data_dir):
+        # This committed mutation must NOT appear in the restored snapshot.
+        # It also checks that enumeration happens after the snapshot closes.
+        with sqlite3.connect(data_dir / "tocmemex.db") as con:
+            con.execute("delete from response_refs")
+        return enumerate_files(data_dir)
+
+    monkeypatch.setattr(backup_mod, "_evidence_files", after_snapshot)
+    archive = backup_data_dir(data)
+    restored = tmp_path / "restored"
+    with zipfile.ZipFile(archive) as zf:
+        assert "evidence/.lock" not in zf.namelist()
+        assert "evidence/.tmp-abandoned" not in zf.namelist()
+        assert json.loads(zf.read("manifest.json"))["evidence_files"] == 3
+        zf.extractall(restored)
+    with sqlite3.connect(restored / "tocmemex.db") as con:
+        ref, digest = con.execute("select ref, sha256 from response_refs").fetchone()
+    raw = (restored / ref).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == digest
+    safe = json.loads(raw)
+    assert safe["content"][0] == response["content"][0]
+    blob = safe["content"][1]["data"]
+    restored_binary = (restored / blob["ref"]).read_bytes()
+    assert restored_binary == binary
+    assert hashlib.sha256(restored_binary).hexdigest() == blob["sha256"]
+
+
+def test_evidence_copy_failure_does_not_publish_partial_backup(tmp_path, monkeypatch):
+    from app.agent.evidence import store_payload
+
+    _make_db(tmp_path)
+    store_payload(tmp_path, {"text": "saved response"})
+    write = zipfile.ZipFile.write
+
+    def fail_evidence(self, filename, arcname=None, *args, **kwargs):
+        if arcname and arcname.startswith("evidence/"):
+            raise OSError("cannot copy evidence")
+        return write(self, filename, arcname, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", fail_evidence)
+    with pytest.raises(OSError, match="cannot copy evidence"):
+        backup_data_dir(tmp_path)
+    assert not list((tmp_path / "backups").iterdir())

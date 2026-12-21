@@ -397,8 +397,17 @@ async def claim(engine: AsyncEngine, limit: int | None = None) -> list[IngestJob
 def _child_executable() -> str:
     """Interpreter for the child: ``pythonw.exe`` when it exists.
 
+    The ingest child is a console application. Started with DETACHED_PROCESS
+    from a parent that has a console (or a hidden one, as an MCP host gives
+    its server) Windows allocates the child a *new* console window, which
+    pops up on screen. ``pythonw.exe`` is the same interpreter built for the
+    GUI subsystem, so it never allocates a console. It still honours
+    ``-m app.cli``, inherits the DEVNULL std handles and keeps its exit
+    code.
+
     Kept for callers/tests that want just the interpreter; the spawn path
-    goes through ``runtime.cli_argv``, which applies the same rule.
+    goes through ``runtime.cli_argv``, which applies the same rule (and
+    switches to ``TocMemexCLI.exe`` in a frozen build).
     """
     return runtime.windowless_python()
 

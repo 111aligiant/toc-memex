@@ -2,8 +2,8 @@
 
 The SQLite database runs in WAL mode, so copying ``tocmemex.db`` file-by-file
 can miss committed pages. ``sqlite3.Connection.backup`` produces a
-transactionally consistent snapshot instead. The OCR cache is plain files
-and is copied into the same zip.
+transactionally consistent snapshot instead. The OCR cache and immutable
+response evidence are copied into the same zip after that snapshot.
 
 Backups are best-effort: a failure is reported to the launcher, which still
 starts the service.
@@ -37,8 +37,35 @@ def _rotate(backups_dir: Path, keep: int) -> None:
             pass
 
 
+def _evidence_files(data_dir: Path) -> list[Path]:
+    root = data_dir / "evidence"
+    if root.is_symlink():
+        raise OSError("Evidence directory must not be a symlink")
+    if not root.exists():
+        return []
+    if not root.is_dir():
+        raise OSError("Evidence path must be a directory")
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    files = []
+    for directory, dirs, names in os.walk(root, onerror=fail):
+        if any((Path(directory) / name).is_symlink() for name in dirs):
+            raise OSError("Evidence directories must not be symlinks")
+        for name in names:
+            # Unpublished staging files and the writer lock are not evidence.
+            if name == ".lock" or name.startswith(".tmp-"):
+                continue
+            path = Path(directory) / name
+            if path.is_symlink() or not path.is_file():
+                raise OSError("Evidence object must be a regular file")
+            files.append(path)
+    return files
+
+
 def backup_data_dir(data_dir: Path, *, keep: int = 3) -> Path | None:
-    """Zip ``tocmemex.db`` + ``ocr/`` into ``data_dir/backups``.
+    """Zip the DB, ``ocr/`` and ``evidence/`` into ``data_dir/backups``.
 
     Returns the archive path, or ``None`` when there is no database yet
     (first launch). Keeps the newest ``keep`` archives.
@@ -79,10 +106,16 @@ def backup_data_dir(data_dir: Path, *, keep: int = 3) -> Path | None:
             for path in ocr_dir.rglob("*")
             if path.is_file()
         ] if ocr_dir.is_dir() else []
+        # Evidence is published before its DB reference, is immutable, and is
+        # never automatically removed. Enumerate AFTER the DB snapshot so every
+        # reference committed in that snapshot has its object included. Newer,
+        # unreferenced objects are harmless; staging files are excluded.
+        evidence_files = _evidence_files(data_dir)
         manifest = {
             "created_at": datetime.now(timezone.utc).isoformat(),
             "db_bytes": snapshot.stat().st_size,
             "ocr_files": len(ocr_files),
+            "evidence_files": len(evidence_files),
             "app_version": _app_version(),
         }
 
@@ -97,6 +130,8 @@ def backup_data_dir(data_dir: Path, *, keep: int = 3) -> Path | None:
                 zf.write(snapshot, "tocmemex.db")
                 for path in ocr_files:
                     zf.write(path, f"ocr/{path.relative_to(ocr_dir).as_posix()}")
+                for path in evidence_files:
+                    zf.write(path, path.relative_to(data_dir).as_posix())
                 zf.writestr(
                     "manifest.json",
                     json.dumps(manifest, ensure_ascii=False, indent=2),

@@ -255,6 +255,24 @@ async def _patch_legacy_columns(conn) -> None:  # noqa: ANN001
         )
     )
 
+    for column, ddl in (
+        ("call_id", "VARCHAR(36)"),
+        ("phase", "VARCHAR(20)"),
+        ("status", "VARCHAR(20)"),
+        ("trace_status", "VARCHAR(20)"),
+        ("evidence_ref", "TEXT"),
+        ("evidence_sha256", "VARCHAR(64)"),
+        ("trace_json", "TEXT"),
+    ):
+        await _add_column_if_missing(conn, "agent_steps", column, ddl)
+    await conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_agent_steps_call_id ON agent_steps (call_id)"
+    ))
+    await conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_step_call_phase "
+        "ON agent_steps (call_id, phase)"
+    ))
+
     # lessons.support_count / updated_at: consolidation state for
     # lesson dedup (ADR-0002 §11.3).
     await _add_column_if_missing(
