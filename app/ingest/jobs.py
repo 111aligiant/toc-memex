@@ -487,9 +487,15 @@ def _spawn_sync(
     db_path: Path | None = None,
     data_dir: Path | None = None,
 ) -> int | None:
+    settings = get_settings()
+    resolved_data = (
+        Path(data_dir) if data_dir is not None else Path(settings.tocmemex_data_dir)
+    )
     process = subprocess.Popen(
         child_argv(job),
-        cwd=str(runtime.child_working_dir()),
+        # A frozen build must not chdir into the install dir (Program Files
+        # is not writable); the child's library comes from the env below.
+        cwd=str(runtime.child_working_dir(resolved_data)),
         env=child_env(db_path, data_dir),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

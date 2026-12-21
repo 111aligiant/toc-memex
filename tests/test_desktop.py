@@ -49,6 +49,9 @@ def test_frozen_build_uses_localappdata(monkeypatch, tmp_path):
         tmp_path / "Local" / "TocMemex" / "config" / ".env"
     )
     assert runtime.child_working_dir() == tmp_path / "Local" / "TocMemex"
+    # A caller that resolved its own data dir gets that as cwd, so a library
+    # started with --data-dir does not fall back to the default home.
+    assert runtime.child_working_dir(tmp_path / "elsewhere") == tmp_path / "elsewhere"
 
 
 def test_home_override_wins(monkeypatch, tmp_path):

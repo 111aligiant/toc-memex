@@ -133,13 +133,15 @@ def mcp_command() -> str:
     return "toc-memex-mcp"
 
 
-def child_working_dir() -> Path:
+def child_working_dir(data_dir: Path | None = None) -> Path:
     """``cwd`` for detached children.
 
     In a source checkout the repository root, so ``-m app.cli`` and the
     project ``.env`` resolve as they do for the server. A frozen build has no
-    source tree; the data dir is stable, writable and always exists.
+    source tree; any stable, writable directory will do, and the caller's
+    resolved data dir is exactly that. (The child's library comes from
+    ``TOCMEMEX_DB_PATH``/``TOCMEMEX_DATA_DIR`` in its environment, not cwd.)
     """
     if is_frozen():
-        return default_data_dir()
+        return Path(data_dir) if data_dir is not None else default_data_dir()
     return install_dir()
