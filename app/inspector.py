@@ -382,8 +382,10 @@ def run_server(
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import runtime
+
     parser = argparse.ArgumentParser(prog="python -m app.inspector")
-    parser.add_argument("--db", default="data/tocmemex.db")
+    parser.add_argument("--db", default=str(runtime.default_db_path()))
     parser.add_argument("--data-dir", default=None)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)

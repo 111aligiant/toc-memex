@@ -12,6 +12,11 @@ from sqlalchemy.ext.asyncio import (
 
 from .models import Base
 
+# Same list ``python -m app.cli init`` writes. A library with no namespace
+# cannot accept an upload (the document row references one), so every entry
+# point that creates a database seeds these.
+DEFAULT_NAMESPACES = (("shared", "shared"), ("human", "agent"))
+
 # Same coarse values ingest writes. Kept local to avoid importing the
 # pipeline (OCR/httpx stack) just to run a startup backfill.
 _DOC_TYPE_BY_SUFFIX = {
@@ -90,6 +95,25 @@ async def init_db(engine: AsyncEngine) -> None:
         await _patch_collection_name_key(conn)
         await _backfill_doc_types(conn)
         await _patch_legacy_columns(conn)
+
+
+async def seed_namespaces(engine: AsyncEngine) -> None:
+    """Insert the default namespaces when they are missing.
+
+    Idempotent and cheap (two primary-key lookups). ``python -m app.cli init``
+    and the desktop launcher both call it: a library without a namespace
+    cannot accept an upload, and a first launch must not hand the user one.
+    """
+    from .models import Namespace
+
+    async with session_factory(engine)() as session:
+        changed = False
+        for name, kind in DEFAULT_NAMESPACES:
+            if await session.get(Namespace, name) is None:
+                session.add(Namespace(id=name, kind=kind))
+                changed = True
+        if changed:
+            await session.commit()
 
 
 async def _patch_legacy_columns(conn) -> None:  # noqa: ANN001

@@ -1,10 +1,11 @@
 <script setup>
 import { onMounted, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchSettings, updateLlmLogMode } from '@/api'
+import { fetchHealth, fetchSettings, updateLlmLogMode } from '@/api'
 import { useLibraryStore } from '@/stores/library'
 import { useUiStore } from '@/stores/ui'
 import AgentSettings from '@/components/AgentSettings.vue'
+import DataPanel from '@/components/DataPanel.vue'
 import EndpointPanel from '@/components/EndpointPanel.vue'
 import OcrPanel from '@/components/OcrPanel.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -26,6 +27,7 @@ const tab = ref('general')
 // 切片参数由服务端的 Settings 决定，界面只展示生效值，不伪造可编辑的假象。
 const settings = shallowRef(null)
 const settingsError = shallowRef('')
+const health = shallowRef(null)
 
 const LOG_MODES = [
   { value: 'full', label: 'full' },
@@ -38,6 +40,7 @@ const logError = ref('')
 
 onMounted(async () => {
   library.load()
+  fetchHealth().then((value) => (health.value = value)).catch(() => {})
   try {
     settings.value = await fetchSettings()
     logMode.value = settings.value.llm?.logMode || 'full'
@@ -75,6 +78,7 @@ async function changeLogMode(mode) {
 
     <!-- ── 通用 ── -->
     <div v-if="tab === 'general'" class="settings-grid">
+      <DataPanel />
       <OcrPanel />
       <UiPanel title="切片" sub="只读 · 由 .env 决定">
         <template v-if="settings">
@@ -133,7 +137,7 @@ async function changeLogMode(mode) {
         </div>
         <div class="setting-row">
           <div><div class="label">实现</div><div class="desc">Toc Memex · Vue 3 + Vite，数据来自只读 API</div></div>
-          <span class="value">v0.1</span>
+          <span class="value">{{ health?.version ? `v${health.version}` : '—' }}</span>
         </div>
       </UiPanel>
     </div>

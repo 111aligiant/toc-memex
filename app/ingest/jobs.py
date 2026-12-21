@@ -29,13 +29,13 @@ import json
 import logging
 import os
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any, Sequence
 
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from .. import runtime
 from ..config import get_settings
 from ..db import session_factory
 from ..models import Document, IngestJob, utcnow_iso
@@ -45,10 +45,6 @@ logger = logging.getLogger(__name__)
 ACTIVE_STATUSES = ("queued", "parsing", "indexing")
 TERMINAL_STATUSES = frozenset({"ready", "failed", "duplicate"})
 DEFAULT_NAMESPACE = "shared"
-
-# Repository root: children run with this as cwd so ``-m app.cli`` and the
-# project ``.env`` resolve exactly as they do for the web server.
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # ── path allowlist ────────────────────────────────────────────────────────
 
@@ -408,12 +404,12 @@ def _child_executable() -> str:
     GUI subsystem, so it never allocates a console. It still honours
     ``-m app.cli``, inherits the DEVNULL std handles and keeps its exit
     code.
+
+    Kept for callers/tests that want just the interpreter; the spawn path
+    goes through ``runtime.cli_argv``, which applies the same rule (and
+    switches to ``TocMemexCLI.exe`` in a frozen build).
     """
-    if os.name == "nt":
-        pythonw = Path(sys.executable).with_name("pythonw.exe")
-        if pythonw.exists():
-            return str(pythonw)
-    return sys.executable
+    return runtime.windowless_python()
 
 
 def _popen_flags() -> dict[str, Any]:
@@ -450,10 +446,12 @@ def _popen_flags() -> dict[str, Any]:
 
 
 def child_argv(job: IngestJob) -> list[str]:
-    argv = [
-        _child_executable(),
-        "-m",
-        "app.cli",
+    # ``runtime.cli_argv`` is the one place that knows how to re-invoke the
+    # CLI: ``pythonw -m app.cli`` in a checkout (windowless, so the detached
+    # child cannot pop a console), ``TocMemexCLI.exe`` in a frozen build
+    # (``sys.executable`` there is the GUI launcher, which cannot run a
+    # module).
+    argv = runtime.cli_argv(
         "ingest",
         job.file_path,
         "--job-id",
@@ -464,7 +462,7 @@ def child_argv(job: IngestJob) -> list[str]:
         job.namespace or DEFAULT_NAMESPACE,
         "--actor",
         job.actor or "human",
-    ]
+    )
     if job.title:
         argv += ["--title", job.title]
     if job.doc_type:
@@ -498,9 +496,15 @@ def _spawn_sync(
     db_path: Path | None = None,
     data_dir: Path | None = None,
 ) -> int | None:
+    settings = get_settings()
+    resolved_data = (
+        Path(data_dir) if data_dir is not None else Path(settings.tocmemex_data_dir)
+    )
     process = subprocess.Popen(
         child_argv(job),
-        cwd=str(_PROJECT_ROOT),
+        # A frozen build must not chdir into the install dir (Program Files
+        # is not writable); the child's library comes from the env below.
+        cwd=str(runtime.child_working_dir(resolved_data)),
         env=child_env(db_path, data_dir),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

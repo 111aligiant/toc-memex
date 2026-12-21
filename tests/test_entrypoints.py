@@ -12,6 +12,7 @@ EXPECTED_SCRIPTS = {
     "toc-memex": "app.cli:main",
     "toc-memex-mcp": "app.mcp_server:main",
     "toc-memex-web": "app.web_api:main",
+    "toc-memex-desktop": "app.desktop:main",
 }
 
 
