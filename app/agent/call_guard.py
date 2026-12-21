@@ -48,6 +48,7 @@ class CallGuard:
     def __init__(self, max_entries: int | None = None) -> None:
         self._entries: OrderedDict[tuple[str, str], Any] = OrderedDict()
         self._max = max_entries
+        self._sources: dict[tuple[str, str], str | None] = {}
 
     def replay(self, tool: str, args: dict | None) -> Any | None:
         key = call_key(tool, args)
@@ -56,18 +57,26 @@ class CallGuard:
         self._entries.move_to_end(key)
         return _copy(self._entries[key])
 
-    def remember(self, tool: str, args: dict | None, result: Any) -> None:
+    def source_call_id(self, tool: str, args: dict | None) -> str | None:
+        return self._sources.get(call_key(tool, args))
+
+    def remember(
+        self, tool: str, args: dict | None, result: Any, *, call_id: str | None = None
+    ) -> None:
         if not isinstance(result, dict) or result.get("error"):
             return
         key = call_key(tool, args)
         self._entries[key] = _copy(result)
+        self._sources[key] = call_id
         self._entries.move_to_end(key)
         if self._max is not None:
             while len(self._entries) > self._max:
-                self._entries.popitem(last=False)
+                evicted, _ = self._entries.popitem(last=False)
+                self._sources.pop(evicted, None)
 
     def reset(self) -> None:
         self._entries.clear()
+        self._sources.clear()
 
 
 _MAX_GUARDS = 128
