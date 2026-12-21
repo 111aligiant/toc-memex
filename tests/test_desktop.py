@@ -188,6 +188,19 @@ def test_health_endpoint_reports_install_facts(tmp_path):
     assert payload["mcpCommand"] == "toc-memex-mcp"
 
 
+def test_launcher_writes_a_log_file(tmp_path):
+    from app.desktop import _configure_logging
+
+    log_path = _configure_logging(tmp_path)
+    assert log_path == tmp_path / "logs" / "tocmemex.log"
+    import logging
+
+    logging.getLogger("app.test").warning("diagnostic line")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    assert "diagnostic line" in log_path.read_text(encoding="utf-8")
+
+
 # ── launcher ──────────────────────────────────────────────────────────────
 
 
