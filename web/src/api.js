@@ -483,3 +483,25 @@ export function retractNote(noteId, payload = {}) {
     body: JSON.stringify(payload),
   })
 }
+
+/** Install facts (version, library paths, MCP command) for the desktop build. */
+export function fetchHealth() {
+  return request('/api/health')
+}
+
+/** Open the library folder in the OS file manager. */
+export function openLibraryFolder(which = 'data') {
+  return request(`/api/system/open-folder?which=${encodeURIComponent(which)}`, {
+    method: 'POST',
+  })
+}
+
+/** Library location, size and backups for the 数据管理 panel. */
+export function fetchLibraryInfo() {
+  return request('/api/system/library')
+}
+
+/** Take a backup now; resolves { archive }. */
+export function backupNow() {
+  return request('/api/system/backup', { method: 'POST' })
+}

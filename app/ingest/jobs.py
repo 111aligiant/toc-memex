@@ -29,13 +29,13 @@ import json
 import logging
 import os
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any, Sequence
 
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from .. import runtime
 from ..config import get_settings
 from ..db import session_factory
 from ..models import Document, IngestJob, utcnow_iso
@@ -45,10 +45,6 @@ logger = logging.getLogger(__name__)
 ACTIVE_STATUSES = ("queued", "parsing", "indexing")
 TERMINAL_STATUSES = frozenset({"ready", "failed", "duplicate"})
 DEFAULT_NAMESPACE = "shared"
-
-# Repository root: children run with this as cwd so ``-m app.cli`` and the
-# project ``.env`` resolve exactly as they do for the web server.
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # ── path allowlist ────────────────────────────────────────────────────────
 
@@ -415,10 +411,11 @@ def _popen_flags() -> dict[str, Any]:
 
 
 def child_argv(job: IngestJob) -> list[str]:
-    argv = [
-        sys.executable,
-        "-m",
-        "app.cli",
+    # ``runtime.cli_argv`` is the one place that knows how to re-invoke the
+    # CLI: ``python -m app.cli`` in a checkout, ``TocMemexCLI.exe`` in a
+    # frozen build (``sys.executable`` there is the GUI launcher, which
+    # cannot run a module).
+    argv = runtime.cli_argv(
         "ingest",
         job.file_path,
         "--job-id",
@@ -429,7 +426,7 @@ def child_argv(job: IngestJob) -> list[str]:
         job.namespace or DEFAULT_NAMESPACE,
         "--actor",
         job.actor or "human",
-    ]
+    )
     if job.title:
         argv += ["--title", job.title]
     if job.doc_type:
@@ -465,7 +462,7 @@ def _spawn_sync(
 ) -> int | None:
     process = subprocess.Popen(
         child_argv(job),
-        cwd=str(_PROJECT_ROOT),
+        cwd=str(runtime.child_working_dir()),
         env=child_env(db_path, data_dir),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

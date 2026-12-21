@@ -5,6 +5,7 @@ import { fetchSettings, updateLlmLogMode } from '@/api'
 import { useLibraryStore } from '@/stores/library'
 import { useUiStore } from '@/stores/ui'
 import AgentSettings from '@/components/AgentSettings.vue'
+import DataPanel from '@/components/DataPanel.vue'
 import EndpointPanel from '@/components/EndpointPanel.vue'
 import OcrPanel from '@/components/OcrPanel.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -75,6 +76,7 @@ async function changeLogMode(mode) {
 
     <!-- ── 通用 ── -->
     <div v-if="tab === 'general'" class="settings-grid">
+      <DataPanel />
       <OcrPanel />
       <UiPanel title="切片" sub="只读 · 由 .env 决定">
         <template v-if="settings">

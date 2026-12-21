@@ -265,9 +265,14 @@ function openDoc(docId, tab = 'quality') {
       <div class="first-run-main">
         <div class="first-run-title">第一次使用 Toc Memex</div>
         <p>
-          只有扫描件才需要 OCR Key，带文本层的 PDF 不需要；LLM 端点也不是必填：
-          不配也能建库，只是目录规则判不准时没有 LLM 兜底，测试台问答和编修 agent 也不可用。
+          不配任何 Key 也能用：带文本层的 PDF 直接入库、检索；只有扫描件才需要 OCR，
+          没有 LLM 端点时目录靠规则重建。三步开始：
         </p>
+        <ol class="first-run-steps">
+          <li><b>上传一份文档</b> —— 知识库页拖入 PDF / Word / Markdown。</li>
+          <li><b>（可选）配置 OCR</b> —— 扫描件才需要，设置 → OCR 端点。</li>
+          <li><b>（可选）接入 Agent</b> —— 设置 → 通用 → 复制 MCP 命令。</li>
+        </ol>
       </div>
       <div class="first-run-actions">
         <UiButton variant="primary" size="sm" @click="router.push('/library')">去知识库上传</UiButton>
@@ -585,6 +590,13 @@ function openDoc(docId, tab = 'quality') {
   color: var(--muted);
 }
 .first-run-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.first-run-steps {
+  margin: 6px 0 0 18px;
+  font-size: 11.5px;
+  line-height: 1.75;
+  color: var(--muted);
+}
+.first-run-steps b { color: var(--text); font-weight: 600; }
 .first-run-close {
   border: 0;
   background: none;

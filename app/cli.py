@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlalchemy import select, text
 
 from .config import get_settings
-from .db import init_db, make_engine, session_factory
+from .db import init_db, make_engine, seed_namespaces, session_factory
 from .index.ask import ask_question
 from .index.documents import (
     get_document,
@@ -26,10 +26,7 @@ from .ingest.reindex import (
     reindex_document,
 )
 from .ingest.toc import validate_toc
-from .models import Namespace, TocNode
-
-DEFAULT_NAMESPACES = ["shared", "human"]
-
+from .models import TocNode
 
 async def _init(args=None) -> int:
     settings = get_settings()
@@ -37,16 +34,7 @@ async def _init(args=None) -> int:
     await init_db(engine)
     set_engine(engine)
     try:
-        async with session_factory(engine)() as db:
-            for name in DEFAULT_NAMESPACES:
-                if await db.get(Namespace, name) is None:
-                    db.add(
-                        Namespace(
-                            id=name,
-                            kind="shared" if name == "shared" else "agent",
-                        )
-                    )
-            await db.commit()
+        await seed_namespaces(engine)
         print("initialized")
         return 0
     finally:

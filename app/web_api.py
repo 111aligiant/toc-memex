@@ -838,6 +838,25 @@ def create_app(db_path: Path, data_dir: Path | None = None, web_dir: Path | None
     def engine():
         return _app_engine(app)
 
+    @app.get("/api/health")
+    def api_health() -> dict:
+        """Liveness + install facts for the desktop launcher and diagnostics.
+
+        The launcher polls this to know when the window can open; the
+        "关于 / 诊断" panel shows the same values so a user can report where
+        the library lives and which build they run.
+        """
+        from . import __version__, runtime
+
+        return {
+            "ok": True,
+            "version": __version__,
+            "packaged": runtime.is_frozen(),
+            "dbPath": str(Path(app.state.db_path).resolve()),
+            "dataDir": str(Path(app.state.data_dir).resolve()),
+            "mcpCommand": runtime.mcp_command(),
+        }
+
     @app.get("/api/namespaces")
     def api_namespaces() -> dict:
         with closing(_connect(db_path)) as connection:
@@ -1137,6 +1156,96 @@ def create_app(db_path: Path, data_dir: Path | None = None, web_dir: Path | None
             except HTTPException:
                 pass
         return {"upload": payload}
+
+    @app.post("/api/system/open-folder")
+    def api_open_folder(which: str = Query(default="data")) -> dict:
+        """Open the library folder in the OS file manager.
+
+        The desktop build's "数据管理" panel offers this instead of asking a
+        user to navigate ``%LOCALAPPDATA%`` by hand. Loopback-only like the
+        rest of the API, and the path comes from server state, never from
+        the request.
+        """
+        import os
+        import subprocess
+        import sys
+
+        target = Path(app.state.data_dir if which == "data" else app.state.db_path)
+        target = target if target.is_dir() else target.parent
+        if sys.platform == "win32":
+            os.startfile(str(target))  # noqa: S606 - fixed, server-side path
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
+        return {"opened": str(target)}
+
+    @app.get("/api/system/library")
+    def api_library_info() -> dict:
+        """Where the library lives, how big it is, and the backups present.
+
+        The desktop build has no console to print paths into, so the
+        "数据管理" panel reads them here: a user moving to a new machine can
+        find (and copy) the whole library from one screen.
+        """
+        data_dir = Path(app.state.data_dir)
+
+        def _size(root: Path) -> int:
+            total = 0
+            if not root.exists():
+                return 0
+            for path in root.rglob("*"):
+                try:
+                    if path.is_file():
+                        total += path.stat().st_size
+                except OSError:
+                    continue
+            return total
+
+        def _size_file(path: Path) -> int:
+            try:
+                return path.stat().st_size
+            except OSError:
+                return 0
+
+        backups_dir = data_dir / "backups"
+        backups = []
+        if backups_dir.is_dir():
+            for archive in sorted(
+                backups_dir.glob("tocmemex-*.zip"), reverse=True
+            )[:20]:
+                try:
+                    stat = archive.stat()
+                except OSError:
+                    continue
+                backups.append(
+                    {
+                        "name": archive.name,
+                        "bytes": stat.st_size,
+                        "modified": datetime.fromtimestamp(
+                            stat.st_mtime
+                        ).isoformat(timespec="seconds"),
+                    }
+                )
+        return {
+            "dataDir": str(data_dir.resolve()),
+            "dbPath": str(Path(app.state.db_path).resolve()),
+            "dbBytes": _size_file(Path(app.state.db_path)),
+            "dataBytes": _size(data_dir),
+            "backups": backups,
+            "autoBackupKeep": 3,
+        }
+
+    @app.post("/api/system/backup")
+    def api_backup_now() -> dict:
+        """Take a backup immediately (same routine the launcher runs)."""
+        from .backup import backup_data_dir
+
+        try:
+            archive = backup_data_dir(Path(app.state.data_dir), keep=3)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"备份失败：{exc}") from exc
+        return {"archive": str(archive) if archive else None}
 
     @app.get("/api/overview")
     def api_overview() -> dict:
@@ -2941,6 +3050,34 @@ def _doc_row(db_path: Path, doc_id: str) -> sqlite3.Row:
     return row
 
 
+def ensure_library(db_path: Path) -> bool:
+    """Create an empty library when ``db_path`` does not exist yet.
+
+    Returns True when this call created it. The desktop launcher and
+    ``start-web.bat`` both promise "double-click and it works", so a missing
+    database is a first launch, not an error: create the schema and seed the
+    default namespaces instead of exiting with instructions to run a Python
+    command.
+    """
+    if db_path.exists():
+        return False
+    import asyncio
+
+    from .db import init_db, make_engine, seed_namespaces
+
+    async def _create() -> None:
+        engine = make_engine(db_path)
+        try:
+            await init_db(engine)
+            await seed_namespaces(engine)
+        finally:
+            await engine.dispose()
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    asyncio.run(_create())
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="toc-memex-web")
     parser.add_argument("--db", default="data/tocmemex.db")
@@ -2963,12 +3100,8 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     db_path = Path(args.db)
-    if not db_path.exists():
-        raise SystemExit(
-            f"database not found: {db_path}\n"
-            "Run `python -m app.cli init` first, or double-click start-web.bat "
-            "(it initializes an empty library on first launch)."
-        )
+    if ensure_library(db_path):
+        print(f"首次启动：已初始化空档案库 {db_path}")
     if args.web_dir is None:
         web_dir = default_web_dir()
     else:

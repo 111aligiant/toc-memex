@@ -4,8 +4,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import BeforeValidator
+from pydantic import BeforeValidator, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from . import runtime
 
 
 def _blank_to_none(value):
@@ -25,12 +27,21 @@ OptionalInt = Annotated[int | None, BeforeValidator(_blank_to_none)]
 class Settings(BaseSettings):
     """Runtime configuration. Env vars are upper-case field names (TOCMEMEX_DB_PATH, ...)."""
 
+    # ``runtime.env_file_candidates`` keeps ``./.env`` for a source checkout
+    # and points a packaged build at its per-user config directory instead
+    # of the install directory (which is read-only under Program Files).
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=runtime.env_file_candidates(),
+        env_file_encoding="utf-8",
+        extra="ignore",
     )
 
-    tocmemex_db_path: Path = Path("data/tocmemex.db")
-    tocmemex_data_dir: Path = Path("data")
+    # Defaults come from ``runtime``: relative ``data`` in a checkout, the
+    # per-user home in a frozen build. An explicit TOCMEMEX_DB_PATH /
+    # TOCMEMEX_DATA_DIR still wins, which is how start-web.bat and tests pin
+    # their own library.
+    tocmemex_db_path: Path = Field(default_factory=runtime.default_db_path)
+    tocmemex_data_dir: Path = Field(default_factory=runtime.default_data_dir)
 
     # MCP tool surface started by ``python -m app.mcp_server``: "default"
     # (8 retrieval/library tools) or "full" (all tools). Anything else falls

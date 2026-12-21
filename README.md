@@ -90,7 +90,16 @@ Web 的「任务」页把外部会话展开成活动时间线（读过哪一节�
 
 ## 快速开始
 
-安装后提供三个入口：`toc-memex`（CLI）、`toc-memex-mcp`（MCP）、`toc-memex-web`（Web，前端产物随包分发）。
+### Windows 桌面版（v0.3.0 Desktop Beta）
+
+下载 `TocMemex-Setup.exe` 安装后双击桌面图标即可：不需要 Python、Node.js 或命令行。
+窗口里就是完整的 Web 界面；知识库放在 `%LOCALAPPDATA%\TocMemex`，升级、重装、卸载都不会动它。
+设置 → 通用 →「数据管理」显示库路径、占用空间与备份，并可一键复制 MCP 接入命令。
+构建与验收流程见 [`docs/desktop-build.md`](docs/desktop-build.md)。
+
+### 从源码 / pipx
+
+安装后提供四个入口：`toc-memex`（CLI）、`toc-memex-mcp`（MCP）、`toc-memex-web`（Web，前端产物随包分发）、`toc-memex-desktop`（桌面窗口，需 `pip install "toc-memex[desktop]"`）。
 
 ```bash
 pipx install git+https://github.com/111aligiant/toc-memex
@@ -100,6 +109,9 @@ toc-memex ingest path/to/document.pdf           # 入库一篇文档
 toc-memex search "8.3" --top 5                  # 章节号直达，返回带页码
 toc-memex-web                                    # 启动 Web 界面
 ```
+
+源码仓库里 Web 服务默认仍用 `./data`；打包版用 `%LOCALAPPDATA%\TocMemex`（`TOCMEMEX_HOME` 可覆盖）。
+首次启动会自动建库并做一次备份，不再需要手动 `toc-memex init`。
 
 不安装也可以直接启动 MCP server：
 

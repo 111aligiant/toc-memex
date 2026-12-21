@@ -1,6 +1,6 @@
 [project]
 name = "toc-memex"
-version = "0.2.0"
+version = "0.3.0"
 description = "Toc Memex: a local-first AI memory over your documents (OCR + TOC + BM25)"
 requires-python = ">=3.12,<3.14"
 authors = [{ name = "111aligiant", email = "302075143+111aligiant@users.noreply.github.com" }]
@@ -31,8 +31,15 @@ dependencies = [
 toc-memex = "app.cli:main"
 toc-memex-mcp = "app.mcp_server:main"
 toc-memex-web = "app.web_api:main"
+toc-memex-desktop = "app.desktop:main"
 
 [project.optional-dependencies]
+desktop = [
+    "pywebview>=5.0; sys_platform == 'win32'",
+]
+build = [
+    "pyinstaller>=6.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
