@@ -40,5 +40,5 @@ docs/
 
 # desktop launcher smoke-test home
 .tmp-home/
-.tmp-home2/
+.tmp-home*/
 build.log
