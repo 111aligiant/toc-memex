@@ -329,13 +329,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    # A GUI-subsystem exe has sys.stdout/stderr = None; anything that prints
+    # (--self-check, ensure_library, uvicorn's logging config) would raise.
+    # Do this before anything else, on every path.
+    _ensure_std_streams()
+
     if args.self_check:
         return _self_check()
-
-    # A GUI-subsystem exe has sys.stdout/stderr = None; anything that prints
-    # (ensure_library, uvicorn's logging config) would raise. Do this before
-    # any import that might write.
-    _ensure_std_streams()
 
     from .bindguard import enforce_bind_host
 
