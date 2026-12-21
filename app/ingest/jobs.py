@@ -398,25 +398,60 @@ async def claim(engine: AsyncEngine, limit: int | None = None) -> list[IngestJob
     return claimed
 
 
+def _child_executable() -> str:
+    """Interpreter for the child: ``pythonw.exe`` when it exists.
+
+    The ingest child is a console application. Started with DETACHED_PROCESS
+    from a parent that has a console (or a hidden one, as an MCP host gives
+    its server) Windows allocates the child a *new* console window, which
+    pops up on screen. ``pythonw.exe`` is the same interpreter built for the
+    GUI subsystem, so it never allocates a console. It still honours
+    ``-m app.cli``, inherits the DEVNULL std handles and keeps its exit
+    code.
+    """
+    if os.name == "nt":
+        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        if pythonw.exists():
+            return str(pythonw)
+    return sys.executable
+
+
 def _popen_flags() -> dict[str, Any]:
-    """Make the child independent of this process, on both platforms.
+    """Make the child independent of this process, and invisible, on both platforms.
 
     ``asyncio`` subprocess transports terminate their child when the event
     loop closes, which killed the next link of the self-pump chain (the
     spawning child exits right after pumping). A plain ``Popen`` with the
     process detached has no such tie.
+
+    On Windows:
+
+    - ``DETACHED_PROCESS`` — the child outlives the MCP/web server that
+      spawned it, which is what lets an ingest finish after a per-call MCP
+      client disconnects.
+    - ``CREATE_NO_WINDOW`` — a console-subsystem child must not allocate a
+      window. Documented to be ignored when combined with
+      ``DETACHED_PROCESS`` (measured: it is), so it is not the whole fix.
+    - ``STARTUPINFO`` with ``STARTF_USESHOWWINDOW``/``SW_HIDE`` — keeps the
+      console hidden even when the child falls back to ``python.exe``
+      (``pythonw.exe`` missing). Measured: hidden, though still allocated.
     """
     if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
         return {
             "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
             | subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_NO_WINDOW,
+            "startupinfo": startupinfo,
         }
     return {"start_new_session": True}
 
 
 def child_argv(job: IngestJob) -> list[str]:
     argv = [
-        sys.executable,
+        _child_executable(),
         "-m",
         "app.cli",
         "ingest",
