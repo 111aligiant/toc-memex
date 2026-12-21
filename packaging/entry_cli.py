@@ -18,4 +18,4 @@ if __name__ == "__main__":
 
     from app.main import main
 
-    raise SystemExit(main())
+    raise SystemExit(main(default="cli"))

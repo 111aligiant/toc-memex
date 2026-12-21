@@ -129,12 +129,18 @@ def test_main_dispatches_each_surface(monkeypatch):
     assert dispatch.main(["web", "--port", "9000"]) == 0
     assert dispatch.main(["curator", "run", "--once"]) == 0
     assert dispatch.main(["ingest", "a.pdf"]) == 0
+    # Options with no command reach the default surface (the GUI launcher),
+    # and the console build's default is the CLI.
+    assert dispatch.main(["--no-window"]) == 0
+    assert dispatch.main([], default="cli") == 0
     assert calls == [
         ("desktop", []),
         ("mcp", ["--transport", "stdio"]),
         ("web", ["--port", "9000"]),
         ("curator", ["run", "--once"]),
         ("cli", ["ingest", "a.pdf"]),
+        ("desktop", ["--no-window"]),
+        ("cli", []),
     ]
 
 
