@@ -79,3 +79,12 @@ TocMemex.exe --self-check      # 打印版本、安装目录、数据目录、We
 - WebView2 缺失时窗口打不开（Win11 与现行 Win10 自带）；安装器不做运行时检测，
   用 `--self-check` 可确认。
 - 仅 x64 Windows 10/11。
+
+## 打包时的两个坑
+
+- **不要在 `dist\TocMemex\` 还在运行时重新打包。** 残留的 `TocMemex.exe` 会锁住
+  `_internal`，PyInstaller 的 COLLECT 步骤静默丢文件，最后得到一个只有
+  `base_library.zip` 的“成功”构建。打包前先
+  `Get-Process TocMemex,TocMemexCLI | Stop-Process -Force`。
+- **前端产物要先进包。** `scripts/build_web_dist.py` 把 `web/dist` 复制到
+  `app/web_dist`；跳过这一步，窗口打开后是空白页（API 正常，页面 404）。
