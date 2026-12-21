@@ -307,6 +307,11 @@ def main(argv: list[str] | None = None) -> int:
     from . import __version__, runtime
     from .config import get_settings
 
+    # A GUI-subsystem exe has sys.stdout/stderr = None; argparse itself would
+    # fail to print usage, and anything that prints (--self-check,
+    # ensure_library, uvicorn's logging config) would raise. Do this first.
+    _ensure_std_streams()
+
     parser = argparse.ArgumentParser(prog="TocMemex")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--host", default="127.0.0.1")
@@ -328,11 +333,6 @@ def main(argv: list[str] | None = None) -> int:
         help="print install facts and exit (no window, no server)",
     )
     args = parser.parse_args(argv)
-
-    # A GUI-subsystem exe has sys.stdout/stderr = None; anything that prints
-    # (--self-check, ensure_library, uvicorn's logging config) would raise.
-    # Do this before anything else, on every path.
-    _ensure_std_streams()
 
     if args.self_check:
         return _self_check()
