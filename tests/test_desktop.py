@@ -327,6 +327,48 @@ def test_launcher_picks_a_new_port_when_the_preferred_one_is_foreign(
     assert shown == ["http://127.0.0.1:9999/"]
 
 
+def test_second_launch_with_no_window_does_not_open_a_window(monkeypatch, tmp_path):
+    """--no-window must mean no window on every path, including the
+    single-instance hand-off (otherwise a scripted launch hangs forever)."""
+    from app import desktop
+
+    monkeypatch.setattr(desktop, "health", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(
+        desktop, "_run_window", lambda *a: pytest.fail("must not open a window")
+    )
+
+    from app.config import Settings
+
+    settings = Settings(tocmemex_db_path=tmp_path / "db", tocmemex_data_dir=tmp_path)
+    args = _args(tmp_path)
+    args.no_window = True
+    assert desktop._reuse_or_fail(args, tmp_path, settings) == 0
+
+    # With a window allowed, the same path focuses the running instance.
+    shown: list[str] = []
+    monkeypatch.setattr(desktop, "_run_window", lambda url, title: shown.append(url))
+    args.no_window = False
+    assert desktop._reuse_or_fail(args, tmp_path, settings) == 0
+    assert shown == ["http://127.0.0.1:8791/"]
+
+
+def test_second_launch_without_a_responding_instance_reports_an_error(
+    monkeypatch, tmp_path
+):
+    from app import desktop
+
+    monkeypatch.setattr(desktop, "health", lambda *a, **k: None)
+    messages: list[str] = []
+    monkeypatch.setattr(
+        desktop, "_show_error", lambda title, message: messages.append(title)
+    )
+    from app.config import Settings
+
+    settings = Settings(tocmemex_db_path=tmp_path / "db", tocmemex_data_dir=tmp_path)
+    assert desktop._reuse_or_fail(_args(tmp_path), tmp_path, settings) == 1
+    assert messages == ["Toc Memex 已在运行"]
+
+
 def _args(tmp_path: Path):
     from types import SimpleNamespace
 

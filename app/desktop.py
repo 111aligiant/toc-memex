@@ -350,24 +350,27 @@ def main(argv: list[str] | None = None) -> int:
 
     guard = SingleInstance(_mutex_name(data_dir))
     if not guard.acquire():
-        # Another copy is running for this library. Bring it forward rather
-        # than starting a second server on a second port against one DB.
-        port = known_port(data_dir, args.port)
-        existing = health(port, args.host)
-        if existing:
-            _run_window(f"http://{args.host}:{port}/", "Toc Memex")
-            return 0
-        _show_error(
-            "Toc Memex 已在运行",
-            "同一知识库已经有一个 Toc Memex 实例在运行，但没有在预期端口响应。"
-            "请在任务管理器结束旧的 TocMemex.exe 后重试。",
-        )
-        return 1
+        return _reuse_or_fail(args, data_dir, settings)
 
     try:
         return _main_locked(args, db_path, data_dir, settings, runtime, __version__)
     finally:
         guard.release()
+
+
+def _reuse_or_fail(args, data_dir: Path, settings) -> int:
+    """Second launch: hand off to the running instance, or explain why not."""
+    port = known_port(data_dir, args.port)
+    if health(port, args.host):
+        if not args.no_window:
+            _run_window(f"http://{args.host}:{port}/", "Toc Memex")
+        return 0
+    _show_error(
+        "Toc Memex 已在运行",
+        "同一知识库已经有一个 Toc Memex 实例在运行，但没有在预期端口响应。"
+        "请在任务管理器结束旧的 TocMemex.exe 后重试。",
+    )
+    return 1
 
 
 def _main_locked(args, db_path: Path, data_dir: Path, settings, runtime, version) -> int:
