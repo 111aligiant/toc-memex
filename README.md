@@ -95,7 +95,7 @@ Web 的「任务」页把外部会话展开成活动时间线（读过哪一节�
 下载 `TocMemex-Setup.exe` 安装后双击桌面图标即可：不需要 Python、Node.js 或命令行。
 窗口里就是完整的 Web 界面；知识库放在 `%LOCALAPPDATA%\TocMemex`，升级、重装、卸载都不会动它。
 设置 → 通用 →「数据管理」显示库路径、占用空间与备份，并可一键复制 MCP 接入命令。
-构建与验收流程见 [`docs/desktop-build.md`](docs/desktop-build.md)。
+构建与验收流程见 [`packaging/README.md`](packaging/README.md)。
 
 ### 从源码 / pipx
 
