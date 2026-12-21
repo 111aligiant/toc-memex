@@ -3080,9 +3080,13 @@ def ensure_library(db_path: Path) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import runtime
+
     parser = argparse.ArgumentParser(prog="toc-memex-web")
-    parser.add_argument("--db", default="data/tocmemex.db")
-    parser.add_argument("--data-dir", default=None)
+    # Defaults follow ``runtime``: relative ``data`` in a checkout, the
+    # per-user home in a frozen build (where cwd is not writable).
+    parser.add_argument("--db", default=str(runtime.default_db_path()))
+    parser.add_argument("--data-dir", default=str(runtime.default_data_dir()))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8791)
     parser.add_argument(
@@ -3107,7 +3111,7 @@ def main(argv: list[str] | None = None) -> int:
         web_dir = default_web_dir()
     else:
         web_dir = Path(args.web_dir) if args.web_dir else None
-    app = create_app(db_path, Path(args.data_dir) if args.data_dir else None, web_dir)
+    app = create_app(db_path, Path(args.data_dir), web_dir)
     print(f"Toc Memex web: http://{args.host}:{args.port}")
     print(f"database: {db_path}")
     print("Ctrl+C to stop.")
