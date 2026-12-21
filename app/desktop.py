@@ -195,6 +195,35 @@ def _backup_before_start(data_dir: Path) -> Path | None:
         return None
 
 
+def _configure_logging(data_dir: Path) -> Path:
+    """Write a rotating log file under the data dir; return its path.
+
+    A windowed build has no console, so a traceback would otherwise vanish.
+    The failure dialog names this file, and a user can attach it to a report.
+    """
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    log_dir = Path(data_dir) / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / "tocmemex.log"
+    handler = RotatingFileHandler(
+        log_path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+    )
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    if not any(
+        isinstance(existing, RotatingFileHandler)
+        and Path(getattr(existing, "baseFilename", "")) == log_path
+        for existing in root.handlers
+    ):
+        root.addHandler(handler)
+    return log_path
+
+
 # ── window ────────────────────────────────────────────────────────────────
 
 
@@ -292,6 +321,7 @@ def _main_locked(args, db_path: Path, data_dir: Path, settings, runtime, version
         return 1
 
     _backup_before_start(data_dir)
+    log_path = _configure_logging(data_dir)
     app = build_service(db_path, data_dir)
     errors: list[str] = []
     server = threading.Thread(
@@ -304,7 +334,7 @@ def _main_locked(args, db_path: Path, data_dir: Path, settings, runtime, version
         detail = errors[0] if errors else "服务在限定时间内没有响应。"
         _show_error(
             "Toc Memex 启动失败",
-            f"{detail}\n\n数据库：{db_path}\n日志：{data_dir / 'logs'}",
+            f"{detail}\n\n数据库：{db_path}\n日志：{log_path}",
         )
         return 1
     remember_port(data_dir, port)

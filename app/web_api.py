@@ -1234,6 +1234,7 @@ def create_app(db_path: Path, data_dir: Path | None = None, web_dir: Path | None
             "dataBytes": _size(data_dir),
             "backups": backups,
             "autoBackupKeep": 3,
+            "logPath": str((data_dir / "logs" / "tocmemex.log").resolve()),
         }
 
     @app.post("/api/system/backup")
