@@ -232,6 +232,18 @@ def test_launcher_writes_a_log_file(tmp_path):
     assert "diagnostic line" in log_path.read_text(encoding="utf-8")
 
 
+def test_windowed_build_gets_usable_std_streams(monkeypatch):
+    """A GUI-subsystem exe has sys.stdout/stderr = None; printing must not raise."""
+    import app.desktop as desktop
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    desktop._ensure_std_streams()
+    assert sys.stdout is not None and sys.stderr is not None
+    print("no AttributeError")
+    sys.stderr.write("no AttributeError\n")
+
+
 # ── launcher ──────────────────────────────────────────────────────────────
 
 

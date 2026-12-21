@@ -168,11 +168,14 @@ def _forget_port(data_dir: Path) -> None:
 
 
 def _serve(app, port: int, host: str, errors: list[str]) -> None:
+    import logging
+
     import uvicorn
 
     try:
         uvicorn.run(app, host=host, port=port, log_level="warning")
     except Exception as exc:  # bind failure, missing dependency, ...
+        logging.getLogger("app.desktop").exception("service thread failed")
         errors.append(str(exc))
 
 
@@ -193,6 +196,20 @@ def _backup_before_start(data_dir: Path) -> Path | None:
     except Exception as exc:  # a backup must never keep the app from opening
         print(f"备份失败，继续启动：{exc}")
         return None
+
+
+def _ensure_std_streams() -> None:
+    """Give a windowed build usable ``sys.stdout``/``sys.stderr``.
+
+    A GUI-subsystem executable has no console, so Python sets both to
+    ``None``. Anything that writes to them (``print`` in ``ensure_library``,
+    uvicorn's logging config, a traceback dump) then raises ``AttributeError``
+    inside a thread where nobody can see it. Point them at ``os.devnull`` so
+    those writers are harmless; real diagnostics go to the log file.
+    """
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
 
 
 def _configure_logging(data_dir: Path) -> Path:
@@ -315,6 +332,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_check:
         return _self_check()
 
+    # A GUI-subsystem exe has sys.stdout/stderr = None; anything that prints
+    # (ensure_library, uvicorn's logging config) would raise. Do this before
+    # any import that might write.
+    _ensure_std_streams()
+
     from .bindguard import enforce_bind_host
 
     enforce_bind_host(args.host)
@@ -324,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
     data_dir = Path(args.data_dir) if args.data_dir else Path(settings.tocmemex_data_dir)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     data_dir.mkdir(parents=True, exist_ok=True)
+    _configure_logging(data_dir)
 
     guard = SingleInstance(_mutex_name(data_dir))
     if not guard.acquire():
@@ -365,8 +388,18 @@ def _main_locked(args, db_path: Path, data_dir: Path, settings, runtime, version
         return 1
 
     _backup_before_start(data_dir)
-    log_path = _configure_logging(data_dir)
-    app = build_service(db_path, data_dir)
+    log_path = Path(data_dir) / "logs" / "tocmemex.log"
+    try:
+        app = build_service(db_path, data_dir)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("app.desktop").exception("could not build the service")
+        _show_error(
+            "Toc Memex 启动失败",
+            f"无法初始化服务：{exc}\n\n数据库：{db_path}\n日志：{log_path}",
+        )
+        return 1
     errors: list[str] = []
     server = threading.Thread(
         target=_serve, args=(app, port, args.host, errors), daemon=True
