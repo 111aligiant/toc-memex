@@ -67,11 +67,23 @@ def test_frozen_cli_argv_prefers_console_companion(monkeypatch, tmp_path):
     assert runtime.mcp_command().endswith("TocMemexCLI.exe\" mcp")
 
 
-def test_source_cli_argv_uses_the_interpreter(monkeypatch):
+def test_source_cli_argv_uses_the_windowless_interpreter(monkeypatch):
     monkeypatch.delattr(sys, "frozen", raising=False)
     argv = runtime.cli_argv("ingest", "a.pdf")
-    assert argv[:3] == [sys.executable, "-m", "app.cli"]
+    assert argv[0] == runtime.windowless_python()
+    assert argv[1:3] == ["-m", "app.cli"]
     assert runtime.mcp_command() == "toc-memex-mcp"
+
+
+def test_windowless_python_prefers_pythonw_on_windows(monkeypatch, tmp_path):
+    if sys.platform != "win32":
+        assert runtime.windowless_python() == sys.executable
+        return
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python.exe"))
+    (tmp_path / "pythonw.exe").write_bytes(b"MZ")
+    assert runtime.windowless_python() == str(tmp_path / "pythonw.exe")
+    (tmp_path / "pythonw.exe").unlink()
+    assert runtime.windowless_python() == str(tmp_path / "python.exe")
 
 
 def test_settings_default_to_runtime_paths(monkeypatch, tmp_path):

@@ -8,6 +8,8 @@ depend on.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -252,6 +254,37 @@ async def test_job_table_is_created_on_an_existing_database(tmp_path):
         rows = (await db.execute(select(IngestJob))).scalars().all()
         assert rows == []
     await engine.dispose()
+
+
+def test_popen_flags_are_detached_and_windowless_on_windows():
+    """An ingest child must outlive its parent and never show a console.
+
+    ``DETACHED_PROCESS`` is the survival contract (a per-call MCP client
+    disconnects while the parse runs). ``CREATE_NO_WINDOW`` plus a hidden
+    ``STARTUPINFO`` are the no-window contract: Windows ignores
+    ``CREATE_NO_WINDOW`` when combined with ``DETACHED_PROCESS``, and a
+    detached console child started from a console-attached parent gets a
+    *new, visible* console window unless it is also hidden.
+    """
+    if sys.platform != "win32":
+        assert jobs._popen_flags() == {"start_new_session": True}
+        return
+    flags = jobs._popen_flags()
+    creationflags = flags["creationflags"]
+    assert creationflags & subprocess.DETACHED_PROCESS
+    assert creationflags & subprocess.CREATE_NO_WINDOW
+    startupinfo = flags["startupinfo"]
+    assert startupinfo.dwFlags & subprocess.STARTF_USESHOWWINDOW
+    assert startupinfo.wShowWindow == subprocess.SW_HIDE
+
+
+def test_child_argv_uses_the_windowless_interpreter_on_windows():
+    """``pythonw.exe`` is what guarantees no console is allocated at all."""
+    if sys.platform != "win32":
+        assert jobs._child_executable() == sys.executable
+        return
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    assert jobs._child_executable() == (str(pythonw) if pythonw.exists() else sys.executable)
 
 
 @pytest.mark.asyncio

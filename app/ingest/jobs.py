@@ -394,27 +394,54 @@ async def claim(engine: AsyncEngine, limit: int | None = None) -> list[IngestJob
     return claimed
 
 
+def _child_executable() -> str:
+    """Interpreter for the child: ``pythonw.exe`` when it exists.
+
+    Kept for callers/tests that want just the interpreter; the spawn path
+    goes through ``runtime.cli_argv``, which applies the same rule.
+    """
+    return runtime.windowless_python()
+
+
 def _popen_flags() -> dict[str, Any]:
-    """Make the child independent of this process, on both platforms.
+    """Make the child independent of this process, and invisible, on both platforms.
 
     ``asyncio`` subprocess transports terminate their child when the event
     loop closes, which killed the next link of the self-pump chain (the
     spawning child exits right after pumping). A plain ``Popen`` with the
     process detached has no such tie.
+
+    On Windows:
+
+    - ``DETACHED_PROCESS`` — the child outlives the MCP/web server that
+      spawned it, which is what lets an ingest finish after a per-call MCP
+      client disconnects.
+    - ``CREATE_NO_WINDOW`` — a console-subsystem child must not allocate a
+      window. Documented to be ignored when combined with
+      ``DETACHED_PROCESS`` (measured: it is), so it is not the whole fix.
+    - ``STARTUPINFO`` with ``STARTF_USESHOWWINDOW``/``SW_HIDE`` — keeps the
+      console hidden even when the child falls back to ``python.exe``
+      (``pythonw.exe`` missing). Measured: hidden, though still allocated.
     """
     if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
         return {
             "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
             | subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_NO_WINDOW,
+            "startupinfo": startupinfo,
         }
     return {"start_new_session": True}
 
 
 def child_argv(job: IngestJob) -> list[str]:
     # ``runtime.cli_argv`` is the one place that knows how to re-invoke the
-    # CLI: ``python -m app.cli`` in a checkout, ``TocMemexCLI.exe`` in a
-    # frozen build (``sys.executable`` there is the GUI launcher, which
-    # cannot run a module).
+    # CLI: ``pythonw -m app.cli`` in a checkout (windowless, so the detached
+    # child cannot pop a console), ``TocMemexCLI.exe`` in a frozen build
+    # (``sys.executable`` there is the GUI launcher, which cannot run a
+    # module).
     argv = runtime.cli_argv(
         "ingest",
         job.file_path,

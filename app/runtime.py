@@ -85,12 +85,30 @@ def env_file_candidates() -> tuple[Path, ...]:
     return tuple(candidates)
 
 
+def windowless_python() -> str:
+    """Interpreter for a detached child that must not show a console.
+
+    On Windows, ``pythonw.exe`` is the same interpreter built for the GUI
+    subsystem: it never allocates a console window, while still honouring
+    ``-m``, inheriting DEVNULL handles and returning the child's exit code.
+    A console-subsystem child spawned with DETACHED_PROCESS from a parent
+    that has a console gets a *visible* new console (that was the black
+    window on MCP ingest). Falls back to ``sys.executable`` when no sibling
+    ``pythonw.exe`` exists; the spawn flags also hide that fallback.
+    """
+    if os.name == "nt":
+        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        if pythonw.exists():
+            return str(pythonw)
+    return sys.executable
+
+
 def cli_argv(*args: str) -> list[str]:
     """Command that runs the CLI surface (``app.cli``) with ``args``.
 
     Frozen: the console companion executable, whose first argument selects
-    the command. Source: this interpreter, ``-m app.cli``. Used by the
-    ingest child spawner so a packaged build never tries to run "Python".
+    the command. Source: the windowless interpreter, ``-m app.cli``. Used by
+    the ingest child spawner so a packaged build never tries to run "Python".
     """
     if is_frozen():
         exe = Path(sys.executable)
@@ -101,7 +119,7 @@ def cli_argv(*args: str) -> list[str]:
         if companion.is_file():
             exe = companion
         return [str(exe), *args]
-    return [sys.executable, "-m", "app.cli", *args]
+    return [windowless_python(), "-m", "app.cli", *args]
 
 
 def mcp_command() -> str:
