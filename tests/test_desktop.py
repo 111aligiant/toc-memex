@@ -99,6 +99,34 @@ def test_settings_default_to_runtime_paths(monkeypatch, tmp_path):
     assert settings.tocmemex_db_path == tmp_path / "TocMemex" / "tocmemex.db"
 
 
+def test_frozen_build_does_not_read_stale_dist_metadata(monkeypatch):
+    """PyInstaller bundles whatever *.dist-info it finds; the version must not."""
+    import importlib
+
+    import app
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    try:
+        reloaded = importlib.reload(app)
+        assert reloaded.__version__ == app._FALLBACK_VERSION
+    finally:
+        monkeypatch.delattr(sys, "frozen", raising=False)
+        importlib.reload(app)
+
+
+def test_pyproject_version_matches_the_fallback():
+    import tomllib
+
+    from pathlib import Path
+
+    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    with pyproject.open("rb") as handle:
+        declared = tomllib.load(handle)["project"]["version"]
+    import app
+
+    assert declared == app._FALLBACK_VERSION
+
+
 # ── dispatch ──────────────────────────────────────────────────────────────
 
 

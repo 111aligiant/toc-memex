@@ -247,6 +247,42 @@ def _run_window(url: str, title: str) -> None:
     webview.start()
 
 
+def _self_check() -> int:
+    """Print install facts as JSON; the first thing to ask for in a bug report.
+
+    Deliberately touches the risky imports (pywebview, its Windows backend,
+    the web bundle) so a broken build fails here, visibly, instead of on the
+    user's first double-click.
+    """
+    from . import __version__, runtime
+
+    facts: dict[str, Any] = {
+        "version": __version__,
+        "packaged": runtime.is_frozen(),
+        "installDir": str(runtime.install_dir()),
+        "dataDir": str(runtime.default_data_dir().resolve()),
+        "dbPath": str(runtime.default_db_path().resolve()),
+        "mcpCommand": runtime.mcp_command(),
+    }
+    try:
+        import webview  # noqa: F401
+
+        from webview.platforms import edgechromium  # noqa: F401
+
+        facts["webview"] = "ok"
+    except Exception as exc:
+        facts["webview"] = f"error: {exc}"
+    try:
+        from .web_api import default_web_dir
+
+        bundle = default_web_dir()
+        facts["webBundle"] = str(bundle) if bundle else "missing"
+    except Exception as exc:
+        facts["webBundle"] = f"error: {exc}"
+    print(json.dumps(facts, ensure_ascii=False, indent=2))
+    return 0 if facts.get("webview") == "ok" else 1
+
+
 # ── entry point ───────────────────────────────────────────────────────────
 
 
@@ -269,7 +305,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="open the system browser instead of the native window",
     )
+    parser.add_argument(
+        "--self-check",
+        action="store_true",
+        help="print install facts and exit (no window, no server)",
+    )
     args = parser.parse_args(argv)
+
+    if args.self_check:
+        return _self_check()
 
     from .bindguard import enforce_bind_host
 
